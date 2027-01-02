@@ -47,7 +47,7 @@ function pendingTasks(group) {
 /* ─────────────────────────────────────────────
    Navigation
 ───────────────────────────────────────────── */
-const SECTIONS = ["dashboard", "groups", "tasks"];
+const SECTIONS = ["dashboard", "groups", "tasks", "attendance"];
 
 function switchSection(target) {
   SECTIONS.forEach((s) => $(s).classList.toggle("hidden", s !== target));
@@ -57,8 +57,28 @@ function switchSection(target) {
 }
 
 document.querySelectorAll(".nav-btn").forEach((btn) =>
-  btn.addEventListener("click", () => switchSection(btn.dataset.section))
+  btn.addEventListener("click", () => {
+    switchSection(btn.dataset.section);
+    setMenu(false); // close the mobile menu after choosing
+  })
 );
+
+// Mobile menu: open / close
+function setMenu(open) {
+  $("main-nav").classList.toggle("open", open);
+  $("menu-backdrop").classList.toggle("open", open);
+  document.body.classList.toggle("menu-open", open);
+  $("menu-toggle").setAttribute("aria-expanded", String(open));
+}
+
+$("menu-toggle").addEventListener("click", () => setMenu(true));
+$("drawer-close").addEventListener("click", () => setMenu(false));
+$("menu-backdrop").addEventListener("click", () => setMenu(false));
+window.matchMedia("(min-width: 769px)").addEventListener("change", () => setMenu(false));
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") setMenu(false);
+});
 
 /* ─────────────────────────────────────────────
    Dashboard – Summary Cards
@@ -90,32 +110,65 @@ function renderSummaryCards() {
 ───────────────────────────────────────────── */
 function renderLeaderboard() {
   const ranked = sortedGroups();
+  // Groups with the same score share a rank
+  const scores = [...new Set(ranked.map(completedCount).filter((n) => n > 0))];
+  const atRank = (r) => ranked.filter((g) => completedCount(g) === scores[r - 1]);
   const medals = ["🥇", "🥈", "🥉"];
 
-  const rows = ranked
-    .map(
-      (g, i) => `
-    <tr>
-      <td style="font-size:1.1rem;">${medals[i] || i + 1}</td>
-      <td>
-        <span style="display:inline-block;width:9px;height:9px;background:${g.color};border-radius:50%;margin-right:5px;"></span>
-        ${g.name}
-      </td>
-      <td>${g.completedTasks.length} / ${TASKS.length}</td>
-      <td>${completionPct(g)}%</td>
-    </tr>`
-    )
+  // Podium order on screen: 2nd, 1st, 3rd
+  const podium = [2, 1, 3]
+    .filter((r) => r <= scores.length)
+    .map((r) => `
+      <div class="podium-col place-${r}">
+        ${atRank(r).map((g) => `
+          <div class="podium-team">
+            <span class="group-color-dot" style="background:${g.color}"></span>${g.name}
+          </div>`).join("")}
+        <div class="podium-step">
+          <span class="podium-medal">${medals[r - 1]}</span>
+          <strong>${completionPct(atRank(r)[0])}%</strong>
+        </div>
+      </div>`)
+    .join("");
+
+  const rows = scores
+    .slice(3)
+    .flatMap((_, i) => atRank(i + 4).map((g) => `
+      <li class="race-row" style="--i:${i}; --pct:${completionPct(g)}%; --team:${g.color}">
+        <b>${i + 4}</b>
+        <span>${g.name}</span>
+        <div class="race-track"><div class="race-fill"></div></div>
+        <em>${completionPct(g)}%</em>
+      </li>`))
+    .join("");
+
+  const pets = ["sleep", "turtle", "sloth", "snail", "monkey", "panda"];
+  const quotes = ["Nap time", "So slow", "Still hanging", "Loading…", "Can’t look", "Zero tasks"];
+  const sleepers = ranked
+    .filter((g) => completedCount(g) === 0)
+    .map((g, i) => `
+      <li class="sleeper" style="--i:${i}; --team:${g.color}">
+        <div class="nap">
+          <span class="snore">Z z z</span>
+          <img src="media/memes/${pets[i % pets.length]}.webp" alt="">
+          <span class="bubble"></span>
+          <span class="blanket"></span>
+        </div>
+        <strong>${g.name}</strong>
+        <small>${quotes[i % quotes.length]}</small>
+      </li>`)
     .join("");
 
   $("leaderboard").innerHTML = `
-    <div class="card">
-      <p class="section-heading">🏅 Leaderboard</p>
-      <table class="leaderboard-table">
-        <thead>
-          <tr><th>#</th><th>Group</th><th>Tasks Done</th><th>Completion</th></tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
+    <div class="card standings">
+      <p class="section-heading">🏆 Batch Standings & Rankings</p>
+      <div class="podium">${podium}</div>
+      <ol class="race-list">${rows}</ol>
+      ${sleepers ? `
+        <div class="sleep-zone">
+          <p class="sleep-title">Sleeping Champions <span class="zzz">💤</span></p>
+          <ul class="sleepers">${sleepers}</ul>
+        </div>` : ""}
     </div>`;
 }
 
@@ -207,56 +260,53 @@ function renderGroupCards(filter = "") {
 $("group-search").addEventListener("input", (e) => renderGroupCards(e.target.value));
 
 /* ─────────────────────────────────────────────
-   Tasks Section
-   Auto-derives: which groups completed each task
-   Adding a task to TASKS[] auto-shows it here
+   Tasks Section – Unique Task Cards
+   Shows task number, date, title, and centered download button (Task 7 onwards)
 ───────────────────────────────────────────── */
 function renderTaskList() {
-  $("task-list").innerHTML = TASKS.map((t) => {
-    const completedBy = GROUPS.filter((g) => g.completedTasks.includes(t.id));
-    const pendingBy = GROUPS.filter((g) => !g.completedTasks.includes(t.id));
+  const headerHtml = `
+    <div class="task-timeline-header">
+      <h2 class="task-timeline-title">📋 Task Timeline</h2>
+      <p class="task-timeline-subtitle">Django Full Stack Development — Daily Task Progress</p>
+    </div>`;
 
-    const completedChips = completedBy
-      .map(
-        (g) =>
-          `<span class="task-group-chip"
-                 style="background:${g.color}18;border-color:${g.color}55;color:${g.color};">
-             ✅ ${g.name}
-           </span>`
-      )
-      .join("");
+  const cardsHtml = TASKS.map((t, index) => {
+    const dueDate = new Date(t.dueDate);
+    const dayNum = dueDate.toLocaleDateString("en-IN", { day: "2-digit" });
+    const monthName = dueDate.toLocaleDateString("en-IN", { month: "short" });
+    const yearNum = dueDate.toLocaleDateString("en-IN", { year: "numeric" });
+    const dateFormatted = `${dayNum} ${monthName} ${yearNum}`;
 
-    const pendingChips = pendingBy
-      .map(
-        (g) =>
-          `<span class="task-group-chip"
-                 style="background:#e6394618;border-color:#e6394655;color:#e63946;">
-             ⏳ ${g.name}
-           </span>`
-      )
-      .join("");
+    const taskNum = String(t.id).padStart(2, '0');
 
-    const due = new Date(t.dueDate).toLocaleDateString("en-IN", {
-      day: "2-digit", month: "short", year: "numeric"
-    });
+    // Download button: ONLY for tasks with a non-empty downloadUrl string (Task 7 onwards)
+    const hasDownloadUrl = typeof t.downloadUrl === 'string' && t.downloadUrl.trim().length > 0;
+    
+    const downloadBtnHtml = hasDownloadUrl ? `
+      <div class="task-card-action-center">
+        <button class="task-download-btn-centered"
+          onclick="window.open('${t.downloadUrl}', '_blank')"
+          title="Download Task ${t.id} Word File (.docx)">
+          <span class="download-icon">📥</span>
+          <span class="download-text">Download Task ${t.id} Plan (.docx)</span>
+        </button>
+      </div>` : '';
 
     return `
-      <div class="task-card">
-        <div>
-          <div class="task-title">${t.title}</div>
-          <div class="task-date">📅 Assigned Date: ${due}</div>
-        </div>
-        <div class="task-note">📝 Note: Complete the task before the assigned date.</div>
-        <hr class="task-divider">
-        <div>
-          <p style="font-size:0.76rem;color:var(--muted);text-transform:uppercase;
-                    letter-spacing:0.06em;margin-bottom:0.5rem;">
-            Completion Status (${completedBy.length} / ${GROUPS.length} groups done)
-          </p>
-          <div class="task-groups-grid">${completedChips}${pendingChips}</div>
+      <div class="task-card" style="--card-delay: ${index * 0.07}s">
+        <div class="task-card-accent"></div>
+        <div class="task-card-inner">
+          <div class="task-card-header">
+            <span class="task-number-badge">Task ${taskNum}</span>
+            <span class="task-date-badge">📅 ${dateFormatted}</span>
+          </div>
+          <h3 class="task-card-title">${t.title}</h3>
+          ${downloadBtnHtml}
         </div>
       </div>`;
   }).join("");
+
+  $("task-list").innerHTML = headerHtml + cardsHtml;
 }
 
 /* ─────────────────────────────────────────────
